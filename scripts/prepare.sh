@@ -252,6 +252,10 @@ PY
 [ $? -eq 0 ] || { echo "::error::firewall 静态配置生成失败"; exit 1; }
 grep -q "flow_offloading_hw" "$OVL/etc/config/firewall" || {
   echo "::error::firewall flow_offloading_hw 校验失败"; exit 1; }
+grep -q "netdev_max_backlog = 8192" "$OVL/etc/sysctl.d/91-proxy-tuning.conf" || {
+  echo "::error::sysctl netdev_max_backlog 校验失败"; exit 1; }
+[ -x "$OVL/etc/init.d/ppe-tune" ] || {
+  echo "::error::ppe-tune init 脚本缺失或不可执行"; exit 1; }
 
 # 3.0.4 dhcp：无需注入——上游 dnsmasq 默认 dhcp.conf 已自带 cachesize 8000
 #   （比原 98-dns-cache 配方 2000 更大），保持上游值，不再 files 覆盖。
@@ -587,7 +591,27 @@ net.ipv4.tcp_rmem = 4096 131072 16777216
 net.ipv4.tcp_wmem = 4096 65536 16777216
 # conntrack：代理 UDP/QUIC 海量短连接
 net.netfilter.nf_conntrack_max = 65536
+# 收包队列长度：高并发突发流量防丢包（默认 1000 太小，社区实测 8192 稳）
+net.core.netdev_max_backlog = 8192
 PROXYTUNE
+
+# 3.6b PPE 硬件加速调优：bind_rate 默认 30（同一条流连续 30 个包才触发
+#     硬件绑定），大量短连接/高并发下流还没绑定就结束了，硬件加速吃不满。
+#     上游 928 补丁已暴露 /sys/kernel/debug/ppe/bind_rate 可读写接口，
+#     社区结合 64K 表盘实测推荐 2（UDP 老化延长由驱动侧处理）。
+#     用 procd init（START=99）确保 debugfs 挂载且 PPE 初始化完成后写入。
+cat > "$OVL/etc/init.d/ppe-tune" <<'PPETUNE'
+#!/bin/sh /etc/rc.common
+# PPE bind_rate 调优：30 -> 2，让短连接尽快进入硬件加速
+START=99
+
+start() {
+	if [ -d /sys/kernel/debug/ppe ]; then
+		echo 2 > /sys/kernel/debug/ppe/bind_rate
+	fi
+}
+PPETUNE
+chmod 0755 "$OVL/etc/init.d/ppe-tune"
 
 # dnsmasq 缓存：上游 dhcp.conf 默认 cachesize 8000（优于旧配方 2000），无需覆盖
 
