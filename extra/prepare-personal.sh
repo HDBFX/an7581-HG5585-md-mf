@@ -358,6 +358,38 @@ var callCPUUsage = rpc.declare({
 
 var FW_BUILD_TIME = '__BUILD_TIME__';
 
+/* PPE FOE 表解析（逻辑对齐 /sbin/ppeinfo）：
+   每行 "<hex idx> <BND|UNB|FIN|INV> ..."，idx 按十六进制解析，
+   <8192 → PPE0，<16384 → PPE1（仅 AN7581 双引擎），≥16384 → 共享 DRAM；
+   返回形如 "PPE0: 1/37, DRAM: 4/5"（空切片不显示，全空输出 PPE0: 0/0） */
+function parsePpeEntries(text) {
+	var p0b = 0, p0t = 0, p1b = 0, p1t = 0, db = 0, dt = 0, any = false;
+	var lines = String(text || '').split('\n');
+
+	for (var i = 0; i < lines.length; i++) {
+		var m = lines[i].trim().match(/^([0-9a-fA-F]+)\s+(BND|UNB|FIN|INV)(\s|$)/);
+		if (!m) continue;
+
+		var idx = parseInt(m[1], 16);
+		if (isNaN(idx) || idx < 0) continue;
+
+		any = true;
+		if (idx < 8192)       { p0t++; if (m[2] == 'BND') p0b++; }
+		else if (idx < 16384) { p1t++; if (m[2] == 'BND') p1b++; }
+		else                  { dt++;  if (m[2] == 'BND') db++;  }
+	}
+
+	/* 表为空但文件可读：对齐脚本行为，报告引擎可用（PPE0: 0/0） */
+	if (!any) return 'PPE0: 0/0';
+
+	var parts = [];
+	if (p0t > 0) parts.push('PPE0: ' + p0b + '/' + p0t);
+	if (p1t > 0) parts.push('PPE1: ' + p1b + '/' + p1t);
+	if (dt > 0)  parts.push('DRAM: ' + db + '/' + dt);
+
+	return parts.length ? parts.join(', ') : 'PPE0: 0/0';
+}
+
 return baseclass.extend({
 	title: _('System'),
 
@@ -374,8 +406,8 @@ return baseclass.extend({
 			L.resolveDefault(fs.read('/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq'), ''),
 			L.resolveDefault(fs.read('/sys/devices/system/cpu/cpufreq/cpu0/cpuinfo_cur_freq'), ''),
 			L.resolveDefault(fs.exec('/bin/sh', ['-c', '/sbin/cpufreq_real 2>/dev/null']), {}),
-			L.resolveDefault(fs.exec('/bin/sh', ['-c', '/sbin/ppeinfo 2>/dev/null']), {}),
-			L.resolveDefault(fs.exec('/bin/sh', ['-c', '/sbin/tempinfo 2>/dev/null']), {}),
+			L.resolveDefault(fs.read('/sys/class/thermal/thermal_zone0/temp'), ''),
+			L.resolveDefault(fs.read('/sys/kernel/debug/ppe/entries'), ''),
 			uci.load('system')
 		]);
 	},
@@ -392,8 +424,8 @@ return baseclass.extend({
 		    freqk2      = parseInt(data[8], 10),
 		    freqk3      = parseInt(data[9], 10),
 		    freqk0      = (L.isObject(data[10]) && typeof data[10].stdout == 'string') ? parseInt(data[10].stdout, 10) : 0,
-		    ppeRaw      = (L.isObject(data[11]) && typeof data[11].stdout == 'string') ? data[11].stdout.trim() : '',
-		    tempRaw     = (L.isObject(data[12]) && typeof data[12].stdout == 'string') ? data[12].stdout.trim() : '';
+		    tempk       = parseInt(data[11], 10) || 0,
+		    ppeRaw      = (typeof data[12] == 'string') ? data[12] : '';
 
 		luciversion = luciversion.branch + ' ' + luciversion.revision;
 
@@ -428,13 +460,13 @@ return baseclass.extend({
 				freqstr = (parseInt(mf[1], 10) >= 1000) ? '%.2f GHz'.format(parseInt(mf[1], 10) / 1000) : '%d MHz'.format(mf[1]);
 		}
 
-		/* PPE：/sbin/ppeinfo 输出（形如 "PPE0: 1/37, PPE1: 3/43, DRAM: 0/5"，
-		   x/y = 硬件绑定中/表内总条目）；debugfs 缺失或不可读时隐藏该行 */
-		var ppestr = (ppeRaw && ppeRaw != 'unavailable') ? ppeRaw : null;
+		/* PPE：直读 debugfs FOE 表（fs.read 通道，file.exec 在部分 rpcd
+		   上不可用故弃用脚本调用），前端解析统计；文件缺失/不可读时隐藏该行 */
+		var ppestr = parsePpeEntries(ppeRaw);
 
-		/* 温度：/sbin/tempinfo 输出（形如 "CPU: 79.9°C"），独立一行只显示
-		   一遍，架构行不带温度（2026-11-28 恢复）；无有效输出时隐藏 */
-		var tempstr = (tempRaw && tempRaw.indexOf('°') > 0) ? tempRaw : null;
+		/* 温度：直读 thermal_zone0（毫摄氏度，cpu-thermal 区）走 fs.read
+		   通道，独立一行只显示一遍，架构行不带温度；无效读数整行隐藏 */
+		var tempstr = (tempk > 0 && tempk < 150000) ? 'CPU: ' + (tempk / 1000).toFixed(1) + '°C' : null;
 
 		/* 固件编译时间：编译时注入（占位符用 indexOf 检测，避免 sed 误伤本行） */
 		var buildstr = (FW_BUILD_TIME && FW_BUILD_TIME.indexOf('BUILD') < 0) ? FW_BUILD_TIME : null;
@@ -486,10 +518,12 @@ sed -i "/^var FW_BUILD_TIME = /s|__BUILD_TIME__|$BUILD_TIME|" "$OVL/www/luci-sta
 INJECTED="$(grep -o "FW_BUILD_TIME = '[^']*'" "$OVL/www/luci-static/resources/view/status/include/10_system.js" | head -1)"
 echo "BUILD_TIME 注入结果: $INJECTED"
 echo "$INJECTED" | grep -q "FW_BUILD_TIME = '20" || { echo "::error::固件编译时间注入失败"; exit 1; }
-grep -q "ppeinfo" "$OVL/www/luci-static/resources/view/status/include/10_system.js" || {
-  echo "::error::10_system.js 缺少 PPE 数据源"; exit 1; }
-grep -q "tempinfo" "$OVL/www/luci-static/resources/view/status/include/10_system.js" || {
+grep -q "thermal_zone0" "$OVL/www/luci-static/resources/view/status/include/10_system.js" || {
   echo "::error::10_system.js 缺少温度数据源"; exit 1; }
+grep -q "debug/ppe/entries" "$OVL/www/luci-static/resources/view/status/include/10_system.js" || {
+  echo "::error::10_system.js 缺少 PPE 数据源"; exit 1; }
+grep -q "parsePpeEntries" "$OVL/www/luci-static/resources/view/status/include/10_system.js" || {
+  echo "::error::10_system.js 缺少 PPE 解析函数"; exit 1; }
 
 # 3.1c 远程访问：Tailscale 默认开机自启（首次需在 LuCI → 服务 → Tailscale 登录账号）
 cat > "$OVL/etc/uci-defaults/99-ddnsto" <<'TS'

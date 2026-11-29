@@ -8,6 +8,7 @@ ENT="/sys/kernel/debug/ppe/entries"
 [ -r "$ENT" ] || { printf '%s' "unavailable"; exit 0; }
 
 awk '
+BEGIN { p0b = 0; p0t = 0; p1b = 0; p1t = 0; db = 0; dt = 0 }
 function hexval(s,    i, c, d, n) {
 	n = 0
 	for (i = 1; i <= length(s); i++) {
