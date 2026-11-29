@@ -598,6 +598,7 @@ PROXYTUNE
 #     上游 928 补丁已暴露 /sys/kernel/debug/ppe/bind_rate 可读写接口，
 #     社区结合 64K 表盘实测推荐 2（UDP 老化延长由驱动侧处理）。
 #     用 procd init（START=99）确保 debugfs 挂载且 PPE 初始化完成后写入。
+mkdir -p "$OVL/etc/init.d"
 cat > "$OVL/etc/init.d/ppe-tune" <<'PPETUNE'
 #!/bin/sh /etc/rc.common
 # PPE bind_rate 调优：30 -> 2，让短连接尽快进入硬件加速
