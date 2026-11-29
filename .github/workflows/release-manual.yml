@@ -1,0 +1,44 @@
+name: 手动发布 Release（runner 内网直传）
+
+# 仅手动触发：runner 内网下载 artifact 并上传 Release，
+# 固件文件不经沙箱中转（沙箱带宽无法承受 480MB 级上传）。
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: '构建 run 的 ID'
+        required: true
+      tag:
+        description: 'Release tag，如 fw-20261129'
+        required: true
+      title:
+        description: 'Release 标题'
+        required: true
+      notes:
+        description: 'Release 说明（单行文本）'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 下载产物并发布 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.inputs.run_id }}
+          TAG: ${{ github.event.inputs.tag }}
+          TITLE: ${{ github.event.inputs.title }}
+          NOTES: ${{ github.event.inputs.notes }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -e
+          gh run download "$RUN_ID" --repo "$REPO" -D art
+          echo "--- 产物清单 ---"
+          find art -type f | sort
+          gh release create "$TAG" --repo "$REPO" --title "$TITLE" --notes "$NOTES"
+          gh release upload "$TAG" art/*/* --repo "$REPO" --clobber
+          echo "--- 直链 ---"
+          gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].browser_download_url'
