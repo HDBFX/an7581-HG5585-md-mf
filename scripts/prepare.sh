@@ -252,10 +252,6 @@ PY
 [ $? -eq 0 ] || { echo "::error::firewall 静态配置生成失败"; exit 1; }
 grep -q "flow_offloading_hw" "$OVL/etc/config/firewall" || {
   echo "::error::firewall flow_offloading_hw 校验失败"; exit 1; }
-grep -q "netdev_max_backlog = 8192" "$OVL/etc/sysctl.d/91-proxy-tuning.conf" || {
-  echo "::error::sysctl netdev_max_backlog 校验失败"; exit 1; }
-[ -x "$OVL/etc/init.d/ppe-tune" ] || {
-  echo "::error::ppe-tune init 脚本缺失或不可执行"; exit 1; }
 
 # 3.0.4 dhcp：无需注入——上游 dnsmasq 默认 dhcp.conf 已自带 cachesize 8000
 #   （比原 98-dns-cache 配方 2000 更大），保持上游值，不再 files 覆盖。
@@ -612,6 +608,11 @@ start() {
 }
 PPETUNE
 chmod 0755 "$OVL/etc/init.d/ppe-tune"
+
+grep -q "netdev_max_backlog = 8192" "$OVL/etc/sysctl.d/91-proxy-tuning.conf" || {
+  echo "::error::sysctl netdev_max_backlog 校验失败"; exit 1; }
+[ -x "$OVL/etc/init.d/ppe-tune" ] || {
+  echo "::error::ppe-tune init 脚本缺失或不可执行"; exit 1; }
 
 # dnsmasq 缓存：上游 dhcp.conf 默认 cachesize 8000（优于旧配方 2000），无需覆盖
 
