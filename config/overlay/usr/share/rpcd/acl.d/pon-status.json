@@ -1,0 +1,20 @@
+{
+	"pon-status": {
+		"description": "LuCI 概览页状态数据通道：thermal 温度 / PPE FOE 表 / CPU 频率 sysfs 与 PLL 直读脚本。新版 rpcd 的 file 对象按路径白名单授权（fnmatch 通配），缺此文件则温度/PPE/频率行全部 PermissionError",
+		"read": {
+			"file": {
+				"/sys/class/thermal/*": ["read"],
+				"/sys/devices/virtual/thermal/*": ["read"],
+				"/sys/kernel/debug/ppe/*": ["read"],
+				"/sys/devices/system/cpu/cpufreq/*": ["read"]
+			}
+		},
+		"write": {
+			"file": {
+				"/bin/sh": ["exec"],
+				"/bin/busybox": ["exec"],
+				"/sbin/cpufreq_real": ["exec"]
+			}
+		}
+	}
+}

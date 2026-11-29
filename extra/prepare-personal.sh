@@ -303,6 +303,15 @@ install -m 0755 "$REPO/config/overlay/sbin/cpufreq_real" "$OVL/sbin/cpufreq_real
 install -m 0755 "$REPO/config/overlay/sbin/ppeinfo"      "$OVL/sbin/ppeinfo"
 install -m 0755 "$REPO/config/overlay/sbin/tempinfo"     "$OVL/sbin/tempinfo"
 
+# 3.1a rpcd file ACL 授权：新版 rpcd 的 file 对象按「路径白名单」授权
+#     （fnmatch 通配，且先 realpath 解析符号链接再查），LuCI 概览页的
+#     fs.read（thermal/PPE/cpufreq sysfs）与 fs.exec（/bin/sh、cpufreq_real）
+#     依赖本文件授权；缺失则全部 PermissionError——温度/PPE/频率行不显示的根因。
+#     /bin/sh 是 busybox 符号链接，realpath 后为 /bin/busybox，两者都要授权。
+mkdir -p "$OVL/usr/share/rpcd/acl.d"
+install -m 0644 "$REPO/config/overlay/usr/share/rpcd/acl.d/pon-status.json" \
+                "$OVL/usr/share/rpcd/acl.d/pon-status.json"
+
 # 3.1b 概览页自定义系统块（覆盖 luci-mod-status 10_system.js）
 #     fork 前端靠 autocore 提供的 rpcd 扩展（luci.getTempInfo/getCPUInfo）读数，
 #     个人版不装 autocore，rpcd 方法缺失导致频率行不显示。
@@ -460,9 +469,10 @@ return baseclass.extend({
 				freqstr = (parseInt(mf[1], 10) >= 1000) ? '%.2f GHz'.format(parseInt(mf[1], 10) / 1000) : '%d MHz'.format(mf[1]);
 		}
 
-		/* PPE：直读 debugfs FOE 表（fs.read 通道，file.exec 在部分 rpcd
-		   上不可用故弃用脚本调用），前端解析统计；文件缺失/不可读时隐藏该行 */
-		var ppestr = parsePpeEntries(ppeRaw);
+		/* PPE：直读 debugfs FOE 表（fs.read 通道走 ACL 路径白名单授权），
+		   前端解析统计。fs.read 失败时 resolveDefault 兜底为空串——空串
+		   一律视为读失败隐藏该行，不渲染 0/0 误报（真空表读出的也是空串） */
+		var ppestr = ppeRaw ? parsePpeEntries(ppeRaw) : null;
 
 		/* 温度：直读 thermal_zone0（毫摄氏度，cpu-thermal 区）走 fs.read
 		   通道，独立一行只显示一遍，架构行不带温度；无效读数整行隐藏 */
@@ -616,6 +626,12 @@ grep -q "netdev_max_backlog = 8192" "$OVL/etc/sysctl.d/91-proxy-tuning.conf" || 
   echo "::error::sysctl netdev_max_backlog 校验失败"; exit 1; }
 [ -x "$OVL/etc/init.d/ppe-tune" ] || {
   echo "::error::ppe-tune init 脚本缺失或不可执行"; exit 1; }
+python3 -m json.tool "$OVL/usr/share/rpcd/acl.d/pon-status.json" >/dev/null 2>&1 || {
+  echo "::error::pon-status.json ACL 语法错误"; exit 1; }
+grep -q "/sys/kernel/debug/ppe" "$OVL/usr/share/rpcd/acl.d/pon-status.json" || {
+  echo "::error::ACL 缺 PPE debugfs 授权"; exit 1; }
+grep -q "/bin/busybox" "$OVL/usr/share/rpcd/acl.d/pon-status.json" || {
+  echo "::error::ACL 缺 busybox exec 授权"; exit 1; }
 
 # dnsmasq 缓存：上游 dhcp.conf 默认 cachesize 8000（优于旧配方 2000），无需覆盖
 
